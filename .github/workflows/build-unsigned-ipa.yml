@@ -1,0 +1,36 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-27
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 27.2
+        run: sudo xcode-select -s /Applications/Xcode_27.2.app/Contents/Developer
+
+      - name: Build without a developer account
+        run: bash tools/build_unsigned_ipa.sh "$RUNNER_TEMP/SpringBoardInjector-unsigned.ipa"
+
+      - name: Verify IPA contents
+        run: |
+          unzip -l "$RUNNER_TEMP/SpringBoardInjector-unsigned.ipa"
+          unzip -p "$RUNNER_TEMP/SpringBoardInjector-unsigned.ipa" \
+            Payload/SpringBoardInjector.app/Info.plist > "$RUNNER_TEMP/Info.plist"
+          plutil -p "$RUNNER_TEMP/Info.plist"
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpringBoardInjector-unsigned
+          path: ${{ runner.temp }}/SpringBoardInjector-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 7
