@@ -1,9 +1,12 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 private struct DylibExperimentView: View {
     @State private var pid = ""
     @State private var processName = "com.netease.ctf"
-    private let path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
+    @State private var path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
+    @State private var selecting = false
+    @State private var customLibrary = false
     @State private var running = false
     @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
 
@@ -16,8 +19,15 @@ private struct DylibExperimentView: View {
                     .autocorrectionDisabled()
             }
             Section("内置动态库") {
-                Text("Inject.dylib").font(.headline)
+                Text(customLibrary ? "自定义动态库" : "Inject.dylib").font(.headline)
                 Text(path).font(.caption).foregroundStyle(.secondary)
+                Button("从文件选择备用 dylib") { selecting = true }
+                if customLibrary {
+                    Button("恢复使用内置 Inject.dylib") {
+                        path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
+                        customLibrary = false
+                    }
+                }
             }
             Section {
                 Text(result).font(.footnote)
@@ -27,6 +37,23 @@ private struct DylibExperimentView: View {
             }
         }
         .navigationTitle("Dylib 实验")
+        .fileImporter(isPresented: $selecting, allowedContentTypes: [.data]) { selected in
+            guard case .success(let url) = selected else { return }
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let directory = FileManager.default.urls(for: .documentDirectory,
+                    in: .userDomainMask)[0]
+                let destination = directory.appendingPathComponent(url.lastPathComponent)
+                if FileManager.default.fileExists(atPath: destination.path) {
+                    try FileManager.default.removeItem(at: destination)
+                }
+                try FileManager.default.copyItem(at: url, to: destination)
+                path = destination.path
+                customLibrary = true
+                result = "已选择备用库。目标沙盒仍需允许读取此路径。"
+            } catch { result = error.localizedDescription }
+        }
     }
 
     private func run() {
