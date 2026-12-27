@@ -158,4 +158,10 @@ FOUNDATION_EXPORT BOOL krw_duo_remote_call(
     krw_log_block_t _Nullable logger,
     NSError **error);
 
+/// Experimental remote dlopen for an explicitly selected CTF target. The
+/// library must already reside in a container readable by that process.
+FOUNDATION_EXPORT BOOL krw_duo_remote_dlopen(
+    pid_t targetPID, NSString *expectedProcessName, NSString *libraryPath,
+    krw_log_block_t _Nullable logger, NSError **error);
+
 NS_ASSUME_NONNULL_END

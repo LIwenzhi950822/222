@@ -86,6 +86,65 @@ static BOOL RunDuo(void (^report)(DemoPhase))
     return passed;
 }
 
+static BOOL RunDuoLibrary(pid_t targetPID, NSString *processName,
+                          NSString *libraryPath, void (^report)(DemoPhase))
+{
+    RCDuoWorkerIOPrepareLocalToken();
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        RCDuoWorkerIOServer();
+    });
+    RCDuoWorkerIO io = {.fd = -1};
+    NSError *error = nil;
+    BOOL connected = RCDuoWorkerIOConnect(&io, NULL, &error);
+    BOOL attached = connected && krw_duo_attach_worker_io(&io, &error);
+    BOOL passed = attached && krw_duo_remote_dlopen(
+        targetPID, processName, libraryPath, ^(NSString *line) {
+            DemoLog(line);
+        }, &error);
+    if (attached) krw_duo_detach_worker_io();
+    if (io.fd >= 0 && !krw_duo_worker_io_quarantined()) {
+        RCDuoWorkerIOQuiesce(&io, NULL);
+        RCDuoWorkerIOClose(&io);
+    }
+    if (!passed) {
+        DemoSetStatus(error.localizedDescription ?: @"远程 dlopen 失败");
+        DemoLog([NSString stringWithFormat:@"Duo dlopen failed: %@",
+            error.localizedDescription ?: @"unknown error"]);
+    }
+    return passed;
+}
+
+void RemoteLibraryRun(pid_t targetPID, NSString *processName,
+                      NSString *libraryPath, void (^phase)(DemoPhase))
+{
+    void (^report)(DemoPhase) = [phase copy];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *machine = nil, *build = nil;
+        RCDemoTarget target = RCDemoCurrentTarget(&machine, &build);
+        if (target != RCDemoTargetDuo24A94425) {
+            DemoSetStatus([NSString stringWithFormat:
+                @"此研究模式仅适配 Duo：%@ / %@", machine, build]);
+            report(DemoPhaseFailed);
+            return;
+        }
+        report(DemoPhaseKASLR);
+        DemoSetStatus(@"正在初始化 KRW，首次需要下载内核缓存…");
+        int status = krw_init(^(NSString *line) { DemoLog(line); });
+        if (status != KRWStatusOK) {
+            DemoSetStatus([NSString stringWithFormat:@"初始化失败：%@",
+                krw_last_error()]);
+            report(DemoPhaseFailed);
+            return;
+        }
+        report(DemoPhaseRemoteCall);
+        DemoSetStatus([NSString stringWithFormat:
+            @"正在目标 PID %d 中调用 dlopen…", targetPID]);
+        BOOL passed = RunDuoLibrary(targetPID, processName, libraryPath, report);
+        if (passed) DemoSetStatus(@"dlopen 返回有效句柄，线程已恢复。");
+        report(passed ? DemoPhaseDone : DemoPhaseFailed);
+    });
+}
+
 static BOOL RunLegacy(KRWInfo info, void (^report)(DemoPhase))
 {
     rc_compat_init(info.kernelSlide);

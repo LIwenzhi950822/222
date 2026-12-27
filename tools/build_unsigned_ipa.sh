@@ -59,6 +59,18 @@ if ! file "$APP/$EXECUTABLE" | grep -q 'Mach-O'; then
     exit 1
 fi
 
+echo "Building bundled CTFProbe as Inject.dylib..."
+xcrun --sdk iphoneos clang \
+    -arch arm64e \
+    -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+    -miphoneos-version-min=27.0 \
+    -dynamiclib -fobjc-arc \
+    -framework Foundation \
+    -install_name @executable_path/Inject.dylib \
+    "$ROOT/research/CTFProbe.dylib.m" \
+    -o "$APP/Inject.dylib"
+file "$APP/Inject.dylib" | grep -q 'Mach-O'
+
 echo "[3/4] Creating unsigned Payload..."
 mkdir -p "$PAYLOAD"
 ditto "$APP" "$PAYLOAD/$APP_NAME.app"

@@ -9277,10 +9277,66 @@ static BOOL RCDuoRunOverlay(
     return YES;
 }
 
+static BOOL RCDuoRunDlopen(
+    RCDuoPACSigner *signer, uint64_t targetThread,
+    uint64_t targetOriginalOptions, mach_port_t exceptionPort,
+    RCDuoExceptionMessage *pending, BOOL *pendingActive,
+    NSString *libraryPath, krw_log_block_t logger, NSError **error) {
+    const char *path = libraryPath.fileSystemRepresentation;
+    size_t length = strlen(path) + 1;
+    if (length < 2 || length > 0x800) {
+        if (error) *error = RCError(180, @"library path is empty or too long");
+        return NO;
+    }
+    uint64_t mallocFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "malloc");
+    uint64_t memsetFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "memset");
+    uint64_t setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "setjmp");
+    if (!setjmpFn)
+        setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_setjmp");
+    uint64_t dlopenFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "dlopen");
+    if (!mallocFn || !memsetFn || !setjmpFn || !dlopenFn) {
+        if (error) *error = RCError(180, @"dlopen call targets unavailable");
+        return NO;
+    }
+    uint64_t buffer = 0;
+    uint64_t args[3] = {length, 0, 0};
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, mallocFn, args, 1,
+            NULL, 0, &buffer, logger, error, @"dlopen-path-malloc") ||
+        !buffer) return NO;
+    args[0] = buffer; args[1] = 0; args[2] = length;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, memsetFn, args, 3,
+            NULL, 0, NULL, logger, error, @"dlopen-path-clear")) return NO;
+    for (size_t offset = 0; offset < length; offset += RCDuoOverlaySpillBytes) {
+        uint64_t data[10] = {0};
+        size_t amount = MIN(RCDuoOverlaySpillBytes, length - offset);
+        memcpy(data, path + offset, amount);
+        args[0] = buffer + offset;
+        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, setjmpFn, args, 1,
+                data, 10, NULL, logger, error, @"dlopen-path-write")) return NO;
+    }
+    args[0] = buffer; args[1] = RTLD_NOW;
+    uint64_t handle = 0;
+    if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+            exceptionPort, pending, pendingActive, dlopenFn, args, 2,
+            NULL, 0, &handle, logger, error, @"dlopen")) return NO;
+    RCLog(logger, @"RC DUO DLOPEN handle=0x%016llx", handle);
+    if (!handle) {
+        if (error) *error = RCError(181,
+            @"dlopen rejected the library. Check target-readable path, arm64e architecture, code signature and dependencies.");
+        return NO;
+    }
+    return YES;
+}
+
 static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
                                void (^progress)(NSInteger),
                                pid_t *remotePID, krw_log_block_t logger,
-                               NSError **error) {
+                               NSError **error, pid_t requestedPID,
+                               NSString *expectedProcessName,
+                               NSString *libraryPath) {
     if (!krw_duo_remotecall_milestone_is_supported()) {
         if (error) *error = RCError(1,
             @"RemoteCall milestone requires an exact supported x1 build");
@@ -9351,7 +9407,8 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
 
     RCLog(logger, @"RC DUO BEGIN slide=0x%016llx", info.kernelSlide);
     if (runOverlay && progress) progress(0);
-    pid_t springBoardPID = RCTargetPIDFromArguments();
+    pid_t springBoardPID = requestedPID > 1 ? requestedPID :
+        RCTargetPIDFromArguments();
     if (!RCReadSessionBegin(&operationError,
                             @"remote-call discovery")) goto cleanup;
     readSessionOpen = YES;
@@ -9360,7 +9417,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     if (springBoardPID > 1) {
         if (!RCResolveProcByPID(springBoardPID, info.kernelSlide,
                                 &targetProc, &operationError)) goto cleanup;
-    } else if (!RCResolveProcByName("SpringBoard", info.kernelSlide,
+    } else if (!RCResolveProcByName(expectedProcessName.UTF8String, info.kernelSlide,
                                     &targetProc, &springBoardPID,
                                     &operationError)) {
         goto cleanup;
@@ -9382,8 +9439,8 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
 
     char targetName[17] = {0};
     if (!RCRead(targetProc + o->proc_name, targetName, sizeof(targetName) - 1,
-                &operationError, @"SpringBoard proc name") ||
-        strcmp(targetName, "SpringBoard") != 0) {
+                &operationError, @"target proc name") ||
+        strcmp(targetName, expectedProcessName.UTF8String) != 0) {
         if (!operationError) operationError = RCError(40,
             @"kernel PID hash did not resolve SpringBoard");
         goto cleanup;
@@ -9771,7 +9828,10 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     BOOL overlayPassed = !runOverlay;
     RCDuoThreadState phaseOriginalState = firstException.state;
     if (runOverlay && validReturnTrap && observedPID == springBoardPID) {
-        overlayPassed = RCDuoRunOverlay(
+        overlayPassed = libraryPath.length ? RCDuoRunDlopen(
+            &pacSigner, targetThread, targetOriginalOptions, exceptionPort,
+            &returnException, &pendingActive, libraryPath, logger,
+            &operationError) : RCDuoRunOverlay(
             &pacSigner, targetThread, targetOriginalOptions, exceptionPort,
             &returnException, &pendingActive, progress, logger,
             &operationError);
@@ -10032,10 +10092,24 @@ cleanup:
 
 BOOL krw_duo_remotecall_getpid(pid_t *remotePID, krw_log_block_t logger,
                                NSError **error) {
-    return RCRunDuoRemoteCall(NO, nil, remotePID, logger, error);
+    return RCRunDuoRemoteCall(NO, nil, remotePID, logger, error,
+        -1, @"SpringBoard", nil);
 }
 
 BOOL krw_duo_remote_call(void (^progress)(NSInteger),
                          krw_log_block_t logger, NSError **error) {
-    return RCRunDuoRemoteCall(YES, progress, NULL, logger, error);
+    return RCRunDuoRemoteCall(YES, progress, NULL, logger, error,
+        -1, @"SpringBoard", nil);
+}
+
+BOOL krw_duo_remote_dlopen(pid_t targetPID, NSString *expectedProcessName,
+                           NSString *libraryPath, krw_log_block_t logger,
+                           NSError **error) {
+    if (targetPID <= 1 || targetPID == getpid() ||
+        !expectedProcessName.length || !libraryPath.length) {
+        if (error) *error = RCError(180, @"invalid target or library path");
+        return NO;
+    }
+    return RCRunDuoRemoteCall(YES, nil, NULL, logger, error, targetPID,
+        expectedProcessName, libraryPath);
 }

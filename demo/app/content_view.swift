@@ -1,5 +1,46 @@
 import SwiftUI
 import UIKit
+private struct DylibExperimentView: View {
+    @State private var pid = ""
+    @State private var processName = "com.netease.ctf"
+    private let path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
+    @State private var running = false
+    @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
+
+    var body: some View {
+        Form {
+            Section("CTF 研究目标") {
+                TextField("目标 PID", text: $pid).keyboardType(.numberPad)
+                TextField("内核进程名", text: $processName)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            Section("内置动态库") {
+                Text("Inject.dylib").font(.headline)
+                Text(path).font(.caption).foregroundStyle(.secondary)
+            }
+            Section {
+                Text(result).font(.footnote)
+                if running { ProgressView() }
+                Button("开始研究性加载") { run() }
+                    .disabled(running || Int(pid) == nil || path.isEmpty)
+            }
+        }
+        .navigationTitle("Dylib 实验")
+    }
+
+    private func run() {
+        guard let target = Int(pid), !running else { return }
+        running = true
+        result = "正在初始化…"
+        RemoteLibraryRun(pid_t(target), processName, path) { phase in
+            DispatchQueue.main.async {
+                result = RemoteCallStatus()
+                if phase == .done || phase == .failed { running = false }
+            }
+        }
+    }
+}
 
 struct ContentView: View {
     private enum Phase: Int {
@@ -68,6 +109,9 @@ struct ContentView: View {
         }
         .navigationTitle("SB Injector")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            NavigationLink("Dylib 实验") { DylibExperimentView() }
+        }
         .onAppear {
             if CommandLine.arguments.contains("--auto-run") {
                 // Give the first frame a moment to render before starting.

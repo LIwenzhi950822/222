@@ -21,8 +21,7 @@ void RemoteCallRun(void (^phase)(DemoPhase phase));
 /// Returns the most recent user-safe diagnostic for the current run.
 NSString *RemoteCallStatus(void);
 
-/// Returns the most recent user-safe diagnostic for the current run.
-NSString *RemoteCallStatus(void);
-
-/// Returns the most recent user-safe diagnostic for the current run.
-NSString *RemoteCallStatus(void);
+/// Starts the existing KRW session and performs dlopen in the selected CTF
+/// target. The process name is the (possibly truncated) XNU p_comm value.
+void RemoteLibraryRun(pid_t targetPID, NSString *processName,
+                      NSString *libraryPath, void (^phase)(DemoPhase phase));
