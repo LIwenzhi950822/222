@@ -73,8 +73,11 @@ mkdir -p "$(dirname "$IPA_PATH")"
 rm -f "$IPA_PATH"
 (
     cd "$WORK"
-    ditto -c -k --sequesterRsrc Payload "$IPA_PATH"
+    # Unlike `ditto -c -k Payload`, zip retains the required Payload/ prefix.
+    zip -qry "$IPA_PATH" Payload
 )
+unzip -Z1 "$IPA_PATH" | grep -q '^Payload/'
+unzip -Z1 "$IPA_PATH" | grep -q "^Payload/$APP_NAME.app/$EXECUTABLE$"
 
 echo "Done: $IPA_PATH"
 echo "This IPA is unsigned. Sign it with your preferred sideloading tool."
