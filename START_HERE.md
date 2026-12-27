@@ -14,9 +14,13 @@ SpringBoard RemoteCall Demo 封装的独立 App 源码。点击“开始注入�
 | iPhone SE（第 2 代） | `iPhone12,8` | iOS 27.2.1 | `24B156` |
 | iPhone 18 Pro | `iPhone19,2` | iOS 27.0.1 | `24A446` |
 | iPhone Duo | `iPhone19,4` | iOS 27.1 | `24A94425` |
+| iPhone Duo | `iPhone19,4` | iOS 27.1 | `24A94232` |
 
 机型和构建号必须完全一致。Terminus KRW 虽列出其他目标，但原项目没有为这些目标提供
 SpringBoard RemoteCall 路径，本 App 会拒绝执行。iOS 27.3 beta 1 已修复相关漏洞。
+
+Duo 的 `24A94232` 适配来自上游 Terminus PR #16：它复用与 `24A94425` 相同的
+XNU 布局，并在下载 KASLR 内核缓存时使用公开的 `24A94425` 镜像。首次运行请保持联网。
 
 ## 在 Mac 上构建
 
