@@ -3,6 +3,7 @@ import UIKit
 import UniformTypeIdentifiers
 private struct DylibExperimentView: View {
     @State private var pid = ""
+    @State private var bundleID = "com.netease.ctf"
     @State private var processName = "com.netease.ctf"
     @State private var path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
     @State private var selecting = false
@@ -14,8 +15,11 @@ private struct DylibExperimentView: View {
     var body: some View {
         Form {
             Section("CTF 研究目标") {
+                TextField("目标 Bundle ID", text: $bundleID)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
                 TextField("目标 PID", text: $pid).keyboardType(.numberPad)
-                TextField("内核进程名", text: $processName)
+                TextField("内核进程名（非线程名）", text: $processName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
@@ -46,6 +50,8 @@ private struct DylibExperimentView: View {
             }
             Section {
                 Text(result).font(.footnote)
+                Text("Bundle ID 仅用于标识目标；PID 和内核进程名用于防止选错进程。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if running { ProgressView() }
                 Button("开始研究性加载") { run() }
                     .disabled(running || Int(pid) == nil || path.isEmpty)
