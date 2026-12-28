@@ -4,42 +4,55 @@ private struct DylibExperimentView: View {
     @State private var processName = ""
     @State private var path = ""
     @State private var running = false
-    @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
+    @State private var result = "目标应用必须已运行；dylib 必须位于目标沙盒可以读取的位置。"
+
+    private var normalizedName: String {
+        processName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var nameByteCount: Int {
+        normalizedName.utf8.count
+    }
+
+    private var canRun: Bool {
+        !running && !normalizedName.isEmpty && nameByteCount <= 16 &&
+            path.hasPrefix("/") && path.count > 1 && !path.utf8.contains(0)
+    }
 
     var body: some View {
         Form {
             Section("目标进程") {
-                TextField("内核进程名（不是 Bundle ID）", text: $processName)
+                TextField("请输入内核进程名（不是 Bundle ID）", text: $processName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
+                if nameByteCount > 16 {
+                    Text("进程名不能超过 16 字节，当前为 \(nameByteCount) 字节。")
+                        .font(.caption).foregroundStyle(.red)
+                }
             }
             Section("动态库绝对路径") {
-                TextField("/var/.../Inject.dylib", text: $path)
+                TextField("例如：/var/mobile/…/Inject.dylib", text: $path)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.caption)
             }
             Section {
                 Text(result).font(.footnote)
-                Text("程序根据进程名自动查找 PID，并自动检查目标线程。进程名需与 XNU 内核名称一致，可能被截断为 16 字节。")
+                Text("程序会根据进程名自动查找 PID，并自动检查目标线程。内核进程名可能被截断为 16 字节。")
                     .font(.caption).foregroundStyle(.secondary)
-                if running { ProgressView() }
-                Button("开始研究性加载") { run() }
-                    .disabled(running || processName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
-                        !path.hasPrefix("/"))
+                if running { ProgressView("正在处理…") }
+                Button("开始加载 dylib") { run() }
+                    .disabled(!canRun)
             }
         }
-        .navigationTitle("Dylib 实验")
+        .navigationTitle("动态库加载")
     }
 
     private func run() {
-        let name = processName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, !running else { return }
+        guard canRun else { return }
         running = true
         result = "正在按进程名查找目标…"
-        // -1 asks the kernel-backed resolver to locate the PID by p_comm and
-        // lets the runner check the initial bounded set of thread indices.
-        RemoteLibraryRun(-1, name, path, -1) { phase in
+        RemoteLibraryRun(-1, normalizedName, path, -1) { phase in
             DispatchQueue.main.async {
                 result = RemoteCallStatus()
                 if phase == .done || phase == .failed { running = false }

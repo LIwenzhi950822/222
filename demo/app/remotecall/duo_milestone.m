@@ -714,11 +714,21 @@ static BOOL RCResolveProcByName(const char *wanted, uint64_t slide,
                                 uint64_t *procOut, pid_t *pidOut,
                                 NSError **error) {
     const KRWDuoRemoteCallOffsets *o = &kKRWDuoRemoteCallOffsetsCurrent;
+    if (!wanted || !*wanted) {
+        if (error) *error = RCError(180, @"目标进程名不能为空");
+        return NO;
+    }
+    if (strlen(wanted) > 16) {
+        if (error) *error = RCError(180,
+            @"进程名超过内核名称的 16 字节限制");
+        return NO;
+    }
     uint64_t raw = 0;
-    if (!wanted || !*wanted ||
-        !RCRead64(o->allproc + slide, &raw, error,
+    if (!RCRead64(o->allproc + slide, &raw, error,
                   @"allproc.lh_first")) return NO;
     uint64_t proc = RCPointerForAccess(raw);
+    uint64_t firstProc = 0, duplicateProc = 0;
+    pid_t firstPID = 0, duplicatePID = 0;
     for (unsigned index = 0; index < 4096 && RCIsKernelPointer(proc);
          ++index) {
         char name[17] = {0};
@@ -729,9 +739,14 @@ static BOOL RCResolveProcByName(const char *wanted, uint64_t slide,
             return NO;
         }
         if (strncmp(name, wanted, sizeof(name) - 1) == 0) {
-            *procOut = proc;
-            if (pidOut) *pidOut = (pid_t)pid;
-            return YES;
+            if (!firstProc) {
+                firstProc = proc;
+                firstPID = (pid_t)pid;
+            } else {
+                duplicateProc = proc;
+                duplicatePID = (pid_t)pid;
+                break;
+            }
         }
         if (!RCRead64(proc + o->proc_list_next, &raw, error,
                       @"proc.p_list.le_next")) return NO;
@@ -740,9 +755,26 @@ static BOOL RCResolveProcByName(const char *wanted, uint64_t slide,
         if (next == proc) break;
         proc = next;
     }
-    if (error) *error = RCError(24, [NSString stringWithFormat:
-        @"process %s was absent from allproc", wanted]);
-    return NO;
+    if (duplicateProc) {
+        if (error) *error = RCError(181, [NSString stringWithFormat:
+            @"进程名“%s”匹配到多个进程（PID %d 和 %d），请关闭重复进程后再试",
+            wanted, firstPID, duplicatePID]);
+        return NO;
+    }
+    if (!firstProc) {
+        if (error) *error = RCError(24, [NSString stringWithFormat:
+            @"未找到内核进程“%s”，请确认它不是 Bundle ID，并且目标应用正在运行",
+            wanted]);
+        return NO;
+    }
+    if (firstPID <= 1) {
+        if (error) *error = RCError(181, [NSString stringWithFormat:
+            @"进程名“%s”解析出了无效的 PID %d", wanted, firstPID]);
+        return NO;
+    }
+    *procOut = firstProc;
+    if (pidOut) *pidOut = firstPID;
+    return YES;
 }
 
 static pid_t RCTargetPIDFromArguments(void) {
@@ -7284,7 +7316,7 @@ static BOOL RCAcquireTargetTaskPort(
                        &operationError, @"SpringBoard thread_ro") ||
         !RCReadPointer(targetThread + o->thread_task_threads + 8,
                        &targetPrev, &operationError,
-                       @"SpringBoard first-thread predecessor") ||
+                       @"所选目标线程的前驱节点") ||
         !RCRead32(targetThread + o->thread_ctid, &targetCtid,
                   &operationError, @"SpringBoard first-thread ctid") ||
         !RCReadPointer(targetTro + o->thread_ro_owner, &troOwner,
@@ -9423,6 +9455,19 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
                                     &operationError)) {
         goto cleanup;
     }
+    if (springBoardPID <= 1 || springBoardPID == getpid()) {
+        operationError = RCError(181, @"目标 PID 无效，或者指向了当前注入工具");
+        goto cleanup;
+    }
+    if (requestedPID <= 1) {
+        uint64_t confirmedProc = 0;
+        if (!RCResolveProcByPID(springBoardPID, info.kernelSlide,
+                                &confirmedProc, &operationError)) goto cleanup;
+        if (confirmedProc != targetProc) {
+            operationError = RCError(181, @"解析目标时进程状态发生了变化，请重新运行目标应用");
+            goto cleanup;
+        }
+    }
     RCLog(logger, @"RC DUO TARGET name=%s resolved_pid=%d source=%@",
           expectedProcessName.UTF8String, springBoardPID,
           requestedPID > 1 ? @"pid" : @"process-name");
@@ -9446,7 +9491,7 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
                 &operationError, @"target proc name") ||
         strcmp(targetName, expectedProcessName.UTF8String) != 0) {
         if (!operationError) operationError = RCError(40,
-            @"kernel PID hash did not resolve SpringBoard");
+            @"目标进程名与实际内核进程名不一致");
         goto cleanup;
     }
     targetListHead = targetTask + o->task_threads;
@@ -10131,10 +10176,14 @@ BOOL krw_duo_remote_dlopen(pid_t targetPID, NSString *expectedProcessName,
                            NSString *libraryPath, NSUInteger threadIndex,
                            krw_log_block_t logger,
                            NSError **error) {
-    if (targetPID < -1 || targetPID == 0 || targetPID == 1 ||
+    NSCharacterSet *nulSet = [NSCharacterSet characterSetWithRange:NSMakeRange(0, 1)];
+    if ((targetPID != -1 && targetPID <= 1) ||
         targetPID == getpid() || !expectedProcessName.length ||
-        !libraryPath.length) {
-        if (error) *error = RCError(180, @"invalid target or library path");
+        !libraryPath.length || ![libraryPath hasPrefix:@"/"] ||
+        [expectedProcessName rangeOfCharacterFromSet:nulSet].location != NSNotFound ||
+        [libraryPath rangeOfCharacterFromSet:nulSet].location != NSNotFound ||
+        [expectedProcessName lengthOfBytesUsingEncoding:NSUTF8StringEncoding] > 16) {
+        if (error) *error = RCError(180, @"目标、进程名或 dylib 绝对路径无效");
         return NO;
     }
     return RCRunDuoRemoteCall(YES, nil, NULL, logger, error, targetPID,
