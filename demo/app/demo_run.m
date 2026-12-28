@@ -87,7 +87,8 @@ static BOOL RunDuo(void (^report)(DemoPhase))
 }
 
 static BOOL RunDuoLibrary(pid_t targetPID, NSString *processName,
-                          NSString *libraryPath, void (^report)(DemoPhase))
+                          NSString *libraryPath, NSInteger threadIndex,
+                          void (^report)(DemoPhase))
 {
     RCDuoWorkerIOPrepareLocalToken();
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -98,7 +99,8 @@ static BOOL RunDuoLibrary(pid_t targetPID, NSString *processName,
     BOOL connected = RCDuoWorkerIOConnect(&io, NULL, &error);
     BOOL attached = connected && krw_duo_attach_worker_io(&io, &error);
     BOOL passed = attached && krw_duo_remote_dlopen(
-        targetPID, processName, libraryPath, ^(NSString *line) {
+        targetPID, processName, libraryPath, (NSUInteger)threadIndex,
+        ^(NSString *line) {
             DemoLog(line);
         }, &error);
     if (attached) krw_duo_detach_worker_io();
@@ -115,7 +117,8 @@ static BOOL RunDuoLibrary(pid_t targetPID, NSString *processName,
 }
 
 void RemoteLibraryRun(pid_t targetPID, NSString *processName,
-                      NSString *libraryPath, void (^phase)(DemoPhase))
+                      NSString *libraryPath, NSInteger threadIndex,
+                      void (^phase)(DemoPhase))
 {
     void (^report)(DemoPhase) = [phase copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -139,7 +142,8 @@ void RemoteLibraryRun(pid_t targetPID, NSString *processName,
         report(DemoPhaseRemoteCall);
         DemoSetStatus([NSString stringWithFormat:
             @"正在目标 PID %d 中调用 dlopen…", targetPID]);
-        BOOL passed = RunDuoLibrary(targetPID, processName, libraryPath, report);
+        BOOL passed = RunDuoLibrary(targetPID, processName, libraryPath,
+                                    threadIndex, report);
         if (passed) DemoSetStatus(@"dlopen 返回有效句柄，线程已恢复。");
         report(passed ? DemoPhaseDone : DemoPhaseFailed);
     });

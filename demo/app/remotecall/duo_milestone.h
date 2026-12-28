@@ -162,6 +162,6 @@ FOUNDATION_EXPORT BOOL krw_duo_remote_call(
 /// library must already reside in a container readable by that process.
 FOUNDATION_EXPORT BOOL krw_duo_remote_dlopen(
     pid_t targetPID, NSString *expectedProcessName, NSString *libraryPath,
-    krw_log_block_t _Nullable logger, NSError **error);
+    NSUInteger threadIndex, krw_log_block_t _Nullable logger, NSError **error);
 
 NS_ASSUME_NONNULL_END

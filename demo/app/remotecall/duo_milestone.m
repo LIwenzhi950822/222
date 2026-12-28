@@ -9336,7 +9336,8 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
                                pid_t *remotePID, krw_log_block_t logger,
                                NSError **error, pid_t requestedPID,
                                NSString *expectedProcessName,
-                               NSString *libraryPath) {
+                               NSString *libraryPath,
+                               NSUInteger requestedThreadIndex) {
     if (!krw_duo_remotecall_milestone_is_supported()) {
         if (error) *error = RCError(1,
             @"RemoteCall milestone requires an exact supported x1 build");
@@ -9447,7 +9448,28 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
     }
     targetListHead = targetTask + o->task_threads;
     if (!RCReadPointer(targetListHead, &targetThread,
-                       &operationError, @"SpringBoard first thread") ||
+                       &operationError, @"target first thread")) goto cleanup;
+    uint64_t selectedPrevious = targetListHead;
+    for (NSUInteger index = 0; index < requestedThreadIndex; ++index) {
+        selectedPrevious = targetThread;
+        if (!RCReadPointer(targetThread + o->thread_task_threads,
+                           &targetThread, &operationError,
+                           @"target next thread") ||
+            targetThread == targetListHead || targetThread == 0) {
+            if (!operationError) operationError = RCError(182,
+                [NSString stringWithFormat:
+                    @"target has no thread at index %lu",
+                    (unsigned long)requestedThreadIndex]);
+            goto cleanup;
+        }
+    }
+    if (requestedThreadIndex > 63) {
+        operationError = RCError(182, @"thread index exceeds the safety limit");
+        goto cleanup;
+    }
+    RCLog(logger, @"RC DUO THREAD_SELECT index=%lu",
+          (unsigned long)requestedThreadIndex);
+    if (
         !RCReadPointer(targetThread + o->thread_t_tro, &targetTro,
                        &operationError, @"SpringBoard thread_ro") ||
         !RCReadPointer(targetThread + o->thread_task_threads + 8,
@@ -9475,9 +9497,9 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
                   &targetOriginalMachineFlagsWord, &operationError,
                   @"target original machine flags") ||
         troOwner != targetThread || troTask != targetTask ||
-        targetPrev != targetListHead || targetCtid == 0) {
+        targetPrev != selectedPrevious || targetCtid == 0) {
         if (!operationError) operationError = RCError(41,
-            @"SpringBoard head-thread snapshot did not match");
+            @"selected target thread snapshot did not match");
         goto cleanup;
     }
     if (originalActionsPointer != 0 &&
@@ -10093,17 +10115,18 @@ cleanup:
 BOOL krw_duo_remotecall_getpid(pid_t *remotePID, krw_log_block_t logger,
                                NSError **error) {
     return RCRunDuoRemoteCall(NO, nil, remotePID, logger, error,
-        -1, @"SpringBoard", nil);
+        -1, @"SpringBoard", nil, 0);
 }
 
 BOOL krw_duo_remote_call(void (^progress)(NSInteger),
                          krw_log_block_t logger, NSError **error) {
     return RCRunDuoRemoteCall(YES, progress, NULL, logger, error,
-        -1, @"SpringBoard", nil);
+        -1, @"SpringBoard", nil, 0);
 }
 
 BOOL krw_duo_remote_dlopen(pid_t targetPID, NSString *expectedProcessName,
-                           NSString *libraryPath, krw_log_block_t logger,
+                           NSString *libraryPath, NSUInteger threadIndex,
+                           krw_log_block_t logger,
                            NSError **error) {
     if (targetPID <= 1 || targetPID == getpid() ||
         !expectedProcessName.length || !libraryPath.length) {
@@ -10111,5 +10134,5 @@ BOOL krw_duo_remote_dlopen(pid_t targetPID, NSString *expectedProcessName,
         return NO;
     }
     return RCRunDuoRemoteCall(YES, nil, NULL, logger, error, targetPID,
-        expectedProcessName, libraryPath);
+        expectedProcessName, libraryPath, threadIndex);
 }
