@@ -1,14 +1,10 @@
 import SwiftUI
 import UIKit
-import UniformTypeIdentifiers
 private struct DylibExperimentView: View {
     @State private var pid = ""
     @State private var bundleID = "com.netease.ctf"
     @State private var processName = "com.netease.ctf"
-    @State private var path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
-    @State private var selecting = false
-    @State private var customLibrary = false
-    @State private var manualPath = ""
+    @State private var path = ""
     @State private var running = false
     @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
 
@@ -23,30 +19,11 @@ private struct DylibExperimentView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
             }
-            Section("内置动态库") {
-                Text(customLibrary ? "自定义动态库" : "Inject.dylib").font(.headline)
-                Text(path).font(.caption).foregroundStyle(.secondary)
-                Button("从文件选择备用 dylib") { selecting = true }
-                if customLibrary {
-                    Button("恢复使用内置 Inject.dylib") {
-                        path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
-                        customLibrary = false
-                    }
-                }
-                TextField("或输入目标可读取的完整路径", text: $manualPath)
+            Section("动态库绝对路径") {
+                TextField("/var/.../Inject.dylib", text: $path)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.caption)
-                Button("使用手动路径") {
-                    if manualPath.hasPrefix("/") {
-                        path = manualPath
-                        customLibrary = true
-                        result = "将直接传递此绝对路径，不检查目标沙盒读取权限。"
-                    } else {
-                        result = "请输入以 / 开头的绝对路径。"
-                    }
-                }
-                .disabled(!manualPath.hasPrefix("/"))
             }
             Section {
                 Text(result).font(.footnote)
@@ -54,27 +31,10 @@ private struct DylibExperimentView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if running { ProgressView() }
                 Button("开始研究性加载") { run() }
-                    .disabled(running || Int(pid) == nil || path.isEmpty)
+                    .disabled(running || Int(pid) == nil || !path.hasPrefix("/"))
             }
         }
         .navigationTitle("Dylib 实验")
-        .fileImporter(isPresented: $selecting, allowedContentTypes: [.data]) { selected in
-            guard case .success(let url) = selected else { return }
-            let accessing = url.startAccessingSecurityScopedResource()
-            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
-            do {
-                let directory = FileManager.default.urls(for: .documentDirectory,
-                    in: .userDomainMask)[0]
-                let destination = directory.appendingPathComponent(url.lastPathComponent)
-                if FileManager.default.fileExists(atPath: destination.path) {
-                    try FileManager.default.removeItem(at: destination)
-                }
-                try FileManager.default.copyItem(at: url, to: destination)
-                path = destination.path
-                customLibrary = true
-                result = "已选择备用库。目标沙盒仍需允许读取此路径。"
-            } catch { result = error.localizedDescription }
-        }
     }
 
     private func run() {
