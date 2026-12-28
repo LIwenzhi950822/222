@@ -1,26 +1,17 @@
 import SwiftUI
 import UIKit
 private struct DylibExperimentView: View {
-    @State private var pid = ""
-    @State private var bundleID = "com.netease.ctf"
-    @State private var processName = "com.netease.ctf"
-    @State private var threadIndex = ""
+    @State private var processName = ""
     @State private var path = ""
     @State private var running = false
     @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
 
     var body: some View {
         Form {
-            Section("CTF 研究目标") {
-                TextField("目标 Bundle ID", text: $bundleID)
+            Section("目标进程") {
+                TextField("内核进程名（不是 Bundle ID）", text: $processName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("目标 PID", text: $pid).keyboardType(.numberPad)
-                TextField("内核进程名（非线程名）", text: $processName)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                TextField("线程序号（留空自动检查 0…7）", text: $threadIndex)
-                    .keyboardType(.numberPad)
             }
             Section("动态库绝对路径") {
                 TextField("/var/.../Inject.dylib", text: $path)
@@ -30,12 +21,11 @@ private struct DylibExperimentView: View {
             }
             Section {
                 Text(result).font(.footnote)
-                Text("Bundle ID 仅用于标识目标；PID 和内核进程名用于防止选错进程。")
+                Text("程序根据进程名自动查找 PID，并自动检查目标线程。进程名需与 XNU 内核名称一致，可能被截断为 16 字节。")
                     .font(.caption).foregroundStyle(.secondary)
                 if running { ProgressView() }
                 Button("开始研究性加载") { run() }
-                    .disabled(running || Int(pid) == nil ||
-                        (!threadIndex.isEmpty && Int(threadIndex) == nil) ||
+                    .disabled(running || processName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
                         !path.hasPrefix("/"))
             }
         }
@@ -43,12 +33,13 @@ private struct DylibExperimentView: View {
     }
 
     private func run() {
-        guard let target = Int(pid), !running else { return }
-        let selectedThread = threadIndex.isEmpty ? -1 : Int(threadIndex) ?? -2
-        guard selectedThread >= -1, selectedThread <= 63 else { return }
+        let name = processName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, !running else { return }
         running = true
-        result = "正在初始化…"
-        RemoteLibraryRun(pid_t(target), processName, path, selectedThread) { phase in
+        result = "正在按进程名查找目标…"
+        // -1 asks the kernel-backed resolver to locate the PID by p_comm and
+        // lets the runner check the initial bounded set of thread indices.
+        RemoteLibraryRun(-1, name, path, -1) { phase in
             DispatchQueue.main.async {
                 result = RemoteCallStatus()
                 if phase == .done || phase == .failed { running = false }

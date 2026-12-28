@@ -9423,6 +9423,9 @@ static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
                                     &operationError)) {
         goto cleanup;
     }
+    RCLog(logger, @"RC DUO TARGET name=%s resolved_pid=%d source=%@",
+          expectedProcessName.UTF8String, springBoardPID,
+          requestedPID > 1 ? @"pid" : @"process-name");
     selfTask = selfProc + o->proc_task;
     targetTask = targetProc + o->proc_task;
     if (!RCRead32(selfTask + o->task_shared_region_slide,
@@ -10128,8 +10131,9 @@ BOOL krw_duo_remote_dlopen(pid_t targetPID, NSString *expectedProcessName,
                            NSString *libraryPath, NSUInteger threadIndex,
                            krw_log_block_t logger,
                            NSError **error) {
-    if (targetPID <= 1 || targetPID == getpid() ||
-        !expectedProcessName.length || !libraryPath.length) {
+    if (targetPID < -1 || targetPID == 0 || targetPID == 1 ||
+        targetPID == getpid() || !expectedProcessName.length ||
+        !libraryPath.length) {
         if (error) *error = RCError(180, @"invalid target or library path");
         return NO;
     }

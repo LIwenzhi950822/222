@@ -161,8 +161,13 @@ void RemoteLibraryRun(pid_t targetPID, NSString *processName,
             return;
         }
         report(DemoPhaseRemoteCall);
-        DemoSetStatus([NSString stringWithFormat:
-            @"正在目标 PID %d 中调用 dlopen…", targetPID]);
+        if (targetPID > 1) {
+            DemoSetStatus([NSString stringWithFormat:
+                @"正在目标 PID %d 中调用 dlopen…", targetPID]);
+        } else {
+            DemoSetStatus([NSString stringWithFormat:
+                @"正在按进程名“%@”查找目标并调用 dlopen…", processName]);
+        }
         BOOL passed = RunDuoLibrary(targetPID, processName, libraryPath,
                                     threadIndex, report);
         if (passed) DemoSetStatus(@"dlopen 返回有效句柄，线程已恢复。");
