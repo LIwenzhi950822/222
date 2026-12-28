@@ -7,6 +7,7 @@ private struct DylibExperimentView: View {
     @State private var path = Bundle.main.path(forResource: "Inject", ofType: "dylib") ?? ""
     @State private var selecting = false
     @State private var customLibrary = false
+    @State private var manualPath = ""
     @State private var running = false
     @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
 
@@ -28,6 +29,20 @@ private struct DylibExperimentView: View {
                         customLibrary = false
                     }
                 }
+                TextField("或输入目标可读取的完整路径", text: $manualPath)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.caption)
+                Button("使用手动路径") {
+                    if manualPath.hasPrefix("/") {
+                        path = manualPath
+                        customLibrary = true
+                        result = "将直接传递此绝对路径，不检查目标沙盒读取权限。"
+                    } else {
+                        result = "请输入以 / 开头的绝对路径。"
+                    }
+                }
+                .disabled(!manualPath.hasPrefix("/"))
             }
             Section {
                 Text(result).font(.footnote)
