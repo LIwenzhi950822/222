@@ -4,6 +4,7 @@
 
 #import <dlfcn.h>
 #import <errno.h>
+#import <fcntl.h>
 #import <mach/arm/thread_status.h>
 #import <mach/mach.h>
 #import <mach/mach_port.h>
@@ -9317,7 +9318,7 @@ static BOOL RCDuoRunDlopen(
     const char *path = libraryPath.fileSystemRepresentation;
     size_t length = strlen(path) + 1;
     if (length < 2 || length > 0x800) {
-        if (error) *error = RCError(180, @"library path is empty or too long");
+        if (error) *error = RCError(180, @"dylib 路径为空或过长");
         return NO;
     }
     uint64_t mallocFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "malloc");
@@ -9327,15 +9328,24 @@ static BOOL RCDuoRunDlopen(
         setjmpFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "_setjmp");
     uint64_t dlopenFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "dlopen");
     if (!mallocFn || !memsetFn || !setjmpFn || !dlopenFn) {
-        if (error) *error = RCError(180, @"dlopen call targets unavailable");
+        if (error) *error = RCError(180, @"无法取得远程 dlopen 所需的函数");
         return NO;
     }
+    uint64_t accessFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "access");
+    uint64_t openFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "open");
+    uint64_t lseekFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "lseek");
+    uint64_t closeFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "close");
+    uint64_t dlerrorFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "dlerror");
+    uint64_t strlenFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "strlen");
+    uint64_t strcasestrFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "strcasestr");
+    uint64_t strstrFn = (uint64_t)(uintptr_t)dlsym(RTLD_DEFAULT, "strstr");
+
+    size_t allocationLength = MAX(length, (size_t)1024);
     uint64_t buffer = 0;
-    uint64_t args[3] = {length, 0, 0};
+    uint64_t args[3] = {allocationLength, 0, 0};
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, mallocFn, args, 1,
-            NULL, 0, &buffer, logger, error, @"dlopen-path-malloc") ||
-        !buffer) return NO;
+            NULL, 0, &buffer, logger, error, @"dlopen-path-malloc") || !buffer) return NO;
     args[0] = buffer; args[1] = 0; args[2] = length;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, memsetFn, args, 3,
@@ -9349,18 +9359,138 @@ static BOOL RCDuoRunDlopen(
                 exceptionPort, pending, pendingActive, setjmpFn, args, 1,
                 data, 10, NULL, logger, error, @"dlopen-path-write")) return NO;
     }
+    RCLog(logger, @"RC DUO DLOPEN_PATH bytes=%zu verification=access-open",
+          length);
+
+    // A -1 result is diagnostic information, not a reason to skip dlerror.
+    if (accessFn) {
+        int modes[2] = {F_OK, R_OK};
+        const char *labels[2] = {"F_OK", "R_OK"};
+        for (NSUInteger index = 0; index < 2; ++index) {
+            args[0] = buffer; args[1] = (uint64_t)modes[index]; args[2] = 0;
+            uint64_t value = 0;
+            if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, accessFn, args, 2,
+                    NULL, 0, &value, logger, error,
+                    [NSString stringWithFormat:@"dlopen-access-%s", labels[index]])) return NO;
+            RCLog(logger, @"RC DUO DLOPEN_FILE check=access mode=%s result=%d",
+                  labels[index], (int)(int32_t)value);
+        }
+    }
+    if (openFn) {
+        args[0] = buffer; args[1] = O_RDONLY; args[2] = 0;
+        uint64_t opened = 0;
+        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, openFn, args, 2,
+                NULL, 0, &opened, logger, error, @"dlopen-open")) return NO;
+        int descriptor = (int)(int32_t)opened;
+        RCLog(logger, @"RC DUO DLOPEN_FILE check=open result=%d", descriptor);
+        if (descriptor >= 0) {
+            if (lseekFn) {
+                args[0] = (uint64_t)descriptor; args[1] = 0; args[2] = SEEK_END;
+                uint64_t size = 0;
+                if (!RCDuoRemoteDispatch(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending, pendingActive,
+                        lseekFn, args, 3, NULL, 0, &size, logger, error,
+                        @"dlopen-file-size")) return NO;
+                RCLog(logger, @"RC DUO DLOPEN_FILE check=lseek result=%lld",
+                      (long long)(int64_t)size);
+            }
+            if (closeFn) {
+                args[0] = (uint64_t)descriptor; args[1] = 0; args[2] = 0;
+                uint64_t closed = 0;
+                if (!RCDuoRemoteDispatch(signer, targetThread,
+                        targetOriginalOptions, exceptionPort, pending, pendingActive,
+                        closeFn, args, 1, NULL, 0, &closed, logger, error,
+                        @"dlopen-close")) return NO;
+                RCLog(logger, @"RC DUO DLOPEN_FILE check=close result=%d",
+                      (int)(int32_t)closed);
+            }
+        }
+    }
+
     args[0] = buffer; args[1] = RTLD_NOW;
     uint64_t handle = 0;
     if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
             exceptionPort, pending, pendingActive, dlopenFn, args, 2,
             NULL, 0, &handle, logger, error, @"dlopen")) return NO;
     RCLog(logger, @"RC DUO DLOPEN handle=0x%016llx", handle);
-    if (!handle) {
-        if (error) *error = RCError(181,
-            @"dlopen rejected the library. Check target-readable path, arm64e architecture, code signature and dependencies.");
-        return NO;
+    if (handle) return YES;
+
+    uint64_t errorPointer = 0;
+    if (!dlerrorFn || !RCDuoRemoteDispatch(signer, targetThread,
+            targetOriginalOptions, exceptionPort, pending, pendingActive,
+            dlerrorFn, args, 0, NULL, 0, &errorPointer, logger, error,
+            @"dlerror")) return NO;
+    RCLog(logger, @"RC DUO DLOPEN_DIAG dlerror_pointer=0x%016llx", errorPointer);
+    if (errorPointer && strlenFn) {
+        args[0] = errorPointer; args[1] = 0; args[2] = 0;
+        uint64_t errorLength = 0;
+        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, strlenFn, args, 1,
+                NULL, 0, &errorLength, logger, error, @"dlerror-length")) return NO;
+        RCLog(logger, @"RC DUO DLOPEN_DIAG dlerror_length=%llu",
+              (unsigned long long)errorLength);
     }
-    return YES;
+
+    static const char *needles[] = {
+        "code signature", "code signing", "Library not loaded",
+        "Symbol not found", "architecture", "incompatible",
+        "Permission denied", "Operation not permitted", "No such file",
+        "not found", "sandbox", "mach-o", "file too short", "not a valid"
+    };
+    uint64_t matcherFn = strcasestrFn ?: strstrFn;
+    NSMutableString *matchedCategories = [NSMutableString string];
+    if (errorPointer && matcherFn) {
+        uint8_t needleData[1024] = {0};
+        size_t offsets[14] = {0};
+        size_t used = 0;
+        for (NSUInteger index = 0; index < 14; ++index) {
+            offsets[index] = used;
+            size_t needleLength = strlen(needles[index]) + 1;
+            if (used + needleLength > sizeof(needleData)) {
+                if (error) *error = RCError(181, @"dylib 诊断关键字表过长");
+                return NO;
+            }
+            memcpy(needleData + used, needles[index], needleLength);
+            used += needleLength;
+        }
+        args[0] = buffer; args[1] = 0; args[2] = used;
+        if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                exceptionPort, pending, pendingActive, memsetFn, args, 3,
+                NULL, 0, NULL, logger, error, @"dlerror-keywords-clear")) return NO;
+        for (size_t offset = 0; offset < used; offset += RCDuoOverlaySpillBytes) {
+            uint64_t data[10] = {0};
+            size_t amount = MIN(RCDuoOverlaySpillBytes, used - offset);
+            memcpy(data, needleData + offset, amount);
+            args[0] = buffer + offset;
+            if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, setjmpFn, args, 1,
+                    data, 10, NULL, logger, error, @"dlerror-keywords-write")) return NO;
+        }
+        for (NSUInteger index = 0; index < 14; ++index) {
+            args[0] = errorPointer; args[1] = buffer + offsets[index]; args[2] = 0;
+            uint64_t match = 0;
+            if (!RCDuoRemoteDispatch(signer, targetThread, targetOriginalOptions,
+                    exceptionPort, pending, pendingActive, matcherFn, args, 2,
+                    NULL, 0, &match, logger, error, @"dlerror-keyword")) return NO;
+            if (match) {
+                NSString *category = [NSString stringWithUTF8String:needles[index]];
+                RCLog(logger, @"RC DUO DLOPEN_DIAG matched=%@", category);
+                if (matchedCategories.length) [matchedCategories appendString:@"、"];
+                [matchedCategories appendString:category];
+            }
+        }
+        RCLog(logger, @"RC DUO DLOPEN_DIAG matching=%@ categories=%@",
+              strcasestrFn ? @"case-insensitive" : @"case-sensitive",
+              matchedCategories.length ? matchedCategories : @"none");
+    } else {
+        RCLog(logger, @"RC DUO DLOPEN_DIAG matching=unavailable");
+    }
+    if (error) *error = RCError(181, [NSString stringWithFormat:
+        @"dylib 被目标进程拒绝（%@）。请查看 RC DUO DLOPEN_DIAG 日志。",
+        matchedCategories.length ? matchedCategories : @"尚未识别具体类别"]);
+    return NO;
 }
 
 static BOOL RCRunDuoRemoteCall(BOOL runOverlay,
