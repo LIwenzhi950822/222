@@ -4,7 +4,7 @@ private struct DylibExperimentView: View {
     @State private var pid = ""
     @State private var bundleID = "com.netease.ctf"
     @State private var processName = "com.netease.ctf"
-    @State private var threadIndex = "0"
+    @State private var threadIndex = ""
     @State private var path = ""
     @State private var running = false
     @State private var result = "目标需已运行；dylib 必须位于目标沙盒可读取的路径。"
@@ -19,7 +19,7 @@ private struct DylibExperimentView: View {
                 TextField("内核进程名（非线程名）", text: $processName)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                TextField("线程序号（从 0 开始）", text: $threadIndex)
+                TextField("线程序号（留空自动检查 0…7）", text: $threadIndex)
                     .keyboardType(.numberPad)
             }
             Section("动态库绝对路径") {
@@ -35,15 +35,17 @@ private struct DylibExperimentView: View {
                 if running { ProgressView() }
                 Button("开始研究性加载") { run() }
                     .disabled(running || Int(pid) == nil ||
-                        Int(threadIndex) == nil || !path.hasPrefix("/"))
+                        (!threadIndex.isEmpty && Int(threadIndex) == nil) ||
+                        !path.hasPrefix("/"))
             }
         }
         .navigationTitle("Dylib 实验")
     }
 
     private func run() {
-        guard let target = Int(pid), let selectedThread = Int(threadIndex),
-              selectedThread >= 0, selectedThread <= 63, !running else { return }
+        guard let target = Int(pid), !running else { return }
+        let selectedThread = threadIndex.isEmpty ? -1 : Int(threadIndex) ?? -2
+        guard selectedThread >= -1, selectedThread <= 63 else { return }
         running = true
         result = "正在初始化…"
         RemoteLibraryRun(pid_t(target), processName, path, selectedThread) { phase in

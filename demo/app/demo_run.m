@@ -98,11 +98,32 @@ static BOOL RunDuoLibrary(pid_t targetPID, NSString *processName,
     NSError *error = nil;
     BOOL connected = RCDuoWorkerIOConnect(&io, NULL, &error);
     BOOL attached = connected && krw_duo_attach_worker_io(&io, &error);
-    BOOL passed = attached && krw_duo_remote_dlopen(
-        targetPID, processName, libraryPath, (NSUInteger)threadIndex,
-        ^(NSString *line) {
-            DemoLog(line);
-        }, &error);
+    BOOL passed = NO;
+    NSInteger first = threadIndex >= 0 ? threadIndex : 0;
+    NSInteger last = threadIndex >= 0 ? threadIndex : 7;
+    for (NSInteger index = first; attached && index <= last; ++index) {
+        DemoSetStatus([NSString stringWithFormat:
+            @"正在检查线程序号 %ld…", (long)index]);
+        passed = krw_duo_remote_dlopen(
+            targetPID, processName, libraryPath, (NSUInteger)index,
+            ^(NSString *line) { DemoLog(line); }, &error);
+        if (passed || krw_duo_worker_io_quarantined()) break;
+        NSString *reason = error.localizedDescription ?: @"";
+        BOOL preflightRejected = [reason containsString:@"no thread at index"] ||
+            [reason containsString:@"already handling"] ||
+            [reason containsString:@"pre-existing exception"] ||
+            [reason containsString:@"snapshot did not match"];
+        if (preflightRejected) {
+            DemoLog([NSString stringWithFormat:
+                @"Thread %ld skipped before mutation: %@",
+                (long)index, reason]);
+            error = nil;
+            continue;
+        }
+        // A failed mutation can retain the target exception action. Never
+        // continue scanning another thread in that state.
+        break;
+    }
     if (attached) krw_duo_detach_worker_io();
     if (io.fd >= 0 && !krw_duo_worker_io_quarantined()) {
         RCDuoWorkerIOQuiesce(&io, NULL);
